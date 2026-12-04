@@ -2,9 +2,11 @@ package com.droidsign.app.ipa_signer
 
 import android.content.Context
 import com.droidsign.app.database.IpaRecord
+import com.droidsign.app.ipa_manager.PlistParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.zip.ZipFile
 
 sealed class SigningOutcome {
     data class ReadyForInstall(val signedIpaPath: String, val binaryType: String, val notes: String) : SigningOutcome()
@@ -17,7 +19,7 @@ class IpaSignerEngine(private val context: Context) {
         try {
             System.loadLibrary("droidsign_native")
         } catch (_: UnsatisfiedLinkError) {
-            // Handled cleanly if native library is not loaded in unit test environments
+            // Native library missing (e.g. unit tests); inspection falls back below.
         }
     }
 
@@ -31,34 +33,62 @@ class IpaSignerEngine(private val context: Context) {
         }
     }
 
+    /** Reads the first bytes of the app's main executable and reports the Mach-O type. */
+    private fun inspectMainExecutable(ipa: File): String {
+        return try {
+            ZipFile(ipa).use { zip ->
+                val plistEntry = zip.entries().asSequence()
+                    .firstOrNull { PlistParser.isTopLevelInfoPlist(it.name) }
+                    ?: return "Info.plist not found"
+                if (plistEntry.size > 4_000_000L) return "Info.plist too large"
+                val plist = zip.getInputStream(plistEntry).use { it.readBytes() }
+                val exe = PlistParser.parse(plist)?.get("CFBundleExecutable") as? String
+                    ?: return "CFBundleExecutable missing"
+                val appDir = plistEntry.name.substringBeforeLast("/")
+                val exeEntry = zip.getEntry("$appDir/$exe") ?: return "Main executable not found"
+
+                val tmp = File.createTempFile("macho", ".bin", context.cacheDir)
+                try {
+                    zip.getInputStream(exeEntry).use { input ->
+                        val head = ByteArray(4096)
+                        val n = input.read(head)
+                        if (n <= 0) return "Main executable is empty"
+                        tmp.outputStream().use { it.write(head, 0, n) }
+                    }
+                    inspectBinaryHeader(tmp.absolutePath)
+                } finally {
+                    tmp.delete()
+                }
+            }
+        } catch (e: Exception) {
+            "Inspection failed: ${e.message}"
+        }
+    }
+
     /**
-     * Order of operations for iOS bundle signing:
-     * 1. Extract IPA to isolated working directory
-     * 2. Sign nested frameworks / extensions / dylibs first
-     * 3. Embed provisioning profile & sign main .app bundle
-     * 4. Repackage into signed IPA
+     * Stages a copy of the IPA that the user can save. This does NOT sign it:
+     * real signing needs an Apple certificate and provisioning profile plus
+     * CodeDirectory/CMS generation, none of which exist in this build yet.
      */
     suspend fun prepareSignedPackage(ipa: IpaRecord): SigningOutcome = withContext(Dispatchers.IO) {
         val sourceFile = File(ipa.localPath)
         if (!sourceFile.exists()) {
-            return@withContext SigningOutcome.Failed("Source IPA missing on disk: ${ipa.localPath}")
+            return@withContext SigningOutcome.Failed("Source IPA missing on disk. Re-import it.")
         }
 
-        val workRoot = File(context.cacheDir, "signing_work/${ipa.id}")
-        if (workRoot.exists()) workRoot.deleteRecursively()
-        workRoot.mkdirs()
+        val safeName = ipa.appName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "app" }
+        val outputDir = File(context.filesDir, "staged_ipas").apply { mkdirs() }
+        val stagedFile = File(outputDir, "${safeName}_staged.ipa")
 
-        val outputDir = File(context.filesDir, "signed_ipas").apply { mkdirs() }
-        val signedFile = File(outputDir, "${ipa.appName}_signed.ipa")
-
-        // Copy archive as staging artifact; full Apple CMS/CodeDirectory blob generation
-        // requires Apple-issued signing certificate + provisioning profile chain.
-        sourceFile.copyTo(signedFile, overwrite = true)
-
-        return@withContext SigningOutcome.ReadyForInstall(
-            signedIpaPath = signedFile.absolutePath,
-            binaryType = inspectBinaryHeader(signedFile.absolutePath),
-            notes = "Staged IPA in isolated workspace. Full Apple CMS/CodeDirectory signature requires active Apple signing certificate & provisioning profile."
-        )
+        return@withContext try {
+            sourceFile.copyTo(stagedFile, overwrite = true)
+            SigningOutcome.ReadyForInstall(
+                signedIpaPath = stagedFile.absolutePath,
+                binaryType = inspectMainExecutable(stagedFile),
+                notes = "This is an UNSIGNED copy. Real signing and installing to an iPhone are not implemented yet."
+            )
+        } catch (e: Exception) {
+            SigningOutcome.Failed("Could not stage IPA: ${e.message}")
+        }
     }
 }

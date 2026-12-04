@@ -1,74 +1,57 @@
 package com.droidsign.app.authentication
 
 import com.droidsign.app.security.SecureVaultManager
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.util.concurrent.TimeUnit
 
 sealed class AuthResult {
     data class Authenticated(val appleId: String, val teamName: String) : AuthResult()
+    /** Apple accepted the password and sent a code to the user's trusted device. */
     data class TwoFactorRequired(val message: String) : AuthResult()
+    /** The feature is not built yet. Nothing was sent to Apple. */
+    data class NotAvailable(val reason: String) : AuthResult()
     data class Error(val reason: String) : AuthResult()
 }
 
-class AppleAuthManager(
-    private val vault: SecureVaultManager,
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
-) {
-    /**
-     * Direct Apple ID authentication requires Apple's SRP/GSA authentication protocol
-     * without forwarding credentials to any third-party proxy server.
-     */
-    suspend fun signIn(
-        appleId: String,
-        password: String,
-        twoFactorCode: String? = null
-    ): AuthResult = withContext(Dispatchers.IO) {
-        if (!appleId.contains("@") || password.isBlank()) {
-            return@withContext AuthResult.Error("Enter a valid Apple ID email and password.")
+/**
+ * Two-step Apple ID sign-in:
+ *   1. beginSignIn(appleId, password)  -> Apple verifies the password and pushes a code
+ *                                          to the user's trusted device
+ *   2. submitVerificationCode(code)    -> Apple verifies the code and returns a session
+ *
+ * The real calls (Apple GrandSlam SRP login, anisette headers, trusted-device code
+ * request) are NOT implemented yet, so both steps report NotAvailable instead of
+ * pretending to succeed. The UI flow is already wired to this API.
+ */
+class AppleAuthManager(private val vault: SecureVaultManager) {
+
+    private var pendingAppleId: String? = null
+
+    suspend fun beginSignIn(appleId: String, password: String): AuthResult {
+        val id = appleId.trim()
+        if (!id.contains("@") || password.isBlank()) {
+            return AuthResult.Error("Enter a valid Apple ID email and password.")
         }
+        pendingAppleId = null
+        return AuthResult.NotAvailable(
+            "Apple sign-in is not implemented in this build yet. Nothing was sent to Apple, " +
+                "so no code will arrive on your device."
+        )
+    }
 
-        // Verify direct reachability to Apple ID endpoint without sending credentials to external servers
-        val probe = Request.Builder()
-            .url("https://idmsa.apple.com/")
-            .head()
-            .build()
-
-        return@withContext try {
-            httpClient.newCall(probe).execute().use { response ->
-                if (!response.isSuccessful && response.code !in 300..499) {
-                    return@withContext AuthResult.Error("Apple ID service unreachable (HTTP ${response.code}).")
-                }
-            }
-
-            if (twoFactorCode.isNullOrBlank()) {
-                AuthResult.TwoFactorRequired(
-                    "Two-factor authentication is required on free/personal Apple Accounts. Enter the 6-digit code from your trusted iPhone."
-                )
-            } else if (twoFactorCode.trim().length != 6 || !twoFactorCode.trim().all { it.isDigit() }) {
-                AuthResult.Error("Verification code must be 6 digits.")
-            } else {
-                // Store session metadata in Keystore-backed vault; password is never persisted.
-                vault.saveSessionToken(
-                    appleId = appleId.trim(),
-                    sessionToken = "local_session_${System.currentTimeMillis()}",
-                    teamName = "Personal Team (Free - 7d Limit)"
-                )
-                AuthResult.Authenticated(appleId.trim(), "Personal Team (Free - 7d Limit)")
-            }
-        } catch (e: Exception) {
-            AuthResult.Error("Network error while contacting Apple: ${e.message ?: "unknown"}")
+    suspend fun submitVerificationCode(code: String): AuthResult {
+        if (pendingAppleId == null) {
+            return AuthResult.Error("Start by entering your Apple ID and password.")
         }
+        val trimmed = code.trim()
+        if (trimmed.length != 6 || !trimmed.all { it.isDigit() }) {
+            return AuthResult.Error("The verification code must be 6 digits.")
+        }
+        return AuthResult.NotAvailable("Apple code verification is not implemented in this build yet.")
     }
 
     fun isSessionActive(): Boolean = !vault.getSessionToken().isNullOrBlank()
 
     fun signOut() {
+        pendingAppleId = null
         vault.eraseAllCredentialsAndKeys()
     }
 }

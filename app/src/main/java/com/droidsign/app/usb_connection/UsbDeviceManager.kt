@@ -3,11 +3,11 @@ package com.droidsign.app.usb_connection
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 
 data class DetectedIosUsbDevice(
+    val usbPath: String,
     val deviceName: String,
     val vendorId: Int,
     val productId: Int,
@@ -22,11 +22,19 @@ class UsbDeviceManager(private val context: Context) {
     }
 
     fun findConnectedAppleUsbDevices(): List<DetectedIosUsbDevice> {
-        return usbManager.deviceList.values
-            .filter { it.vendorId == APPLE_VENDOR_ID }
-            .map { device ->
+        return usbManager.deviceList.entries
+            .filter { it.value.vendorId == APPLE_VENDOR_ID }
+            .map { entry ->
+                val device = entry.value
+                // Reading the product name can throw on Android 10+ without USB permission.
+                val name: String? = try {
+                    device.productName
+                } catch (_: SecurityException) {
+                    null
+                }
                 DetectedIosUsbDevice(
-                    deviceName = device.productName ?: "Apple iPhone (USB 0x05AC)",
+                    usbPath = entry.key,
+                    deviceName = name ?: "Apple device (USB 0x05AC)",
                     vendorId = device.vendorId,
                     productId = device.productId,
                     hasPermission = usbManager.hasPermission(device),
@@ -35,13 +43,14 @@ class UsbDeviceManager(private val context: Context) {
             }
     }
 
-    fun requestPermission(device: UsbDevice, action: String = ACTION_USB_PERMISSION) {
+    fun requestPermissionForPath(usbPath: String) {
+        val device = usbManager.deviceList[usbPath] ?: return
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-        val intent = Intent(action).apply { setPackage(context.packageName) }
+        val intent = Intent(ACTION_USB_PERMISSION).apply { setPackage(context.packageName) }
         val pendingIntent = PendingIntent.getBroadcast(context, 0, intent, flags)
         usbManager.requestPermission(device, pendingIntent)
     }

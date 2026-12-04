@@ -1,6 +1,7 @@
 package com.droidsign.app.security
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.security.crypto.EncryptedSharedPreferences
@@ -10,24 +11,37 @@ import java.security.KeyStore
 
 class SecureVaultManager(private val context: Context) {
 
-    private val masterKey: MasterKey by lazy {
-        MasterKey.Builder(context)
+    private fun createPrefs(): SharedPreferences {
+        val masterKey = MasterKey.Builder(context)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
-    }
-
-    private val prefs by lazy {
-        EncryptedSharedPreferences.create(
+        return EncryptedSharedPreferences.create(
             context,
-            "droidsign_secure_vault",
+            PREFS_NAME,
             masterKey,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
         )
     }
 
+    // If the Keystore is corrupted the prefs file cannot be decrypted: reset it once
+    // instead of crashing the app on launch.
+    private val prefs: SharedPreferences? by lazy {
+        try {
+            createPrefs()
+        } catch (_: Exception) {
+            try {
+                context.deleteSharedPreferences(PREFS_NAME)
+                createPrefs()
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
     fun saveSessionToken(appleId: String, sessionToken: String, teamName: String) {
-        prefs.edit()
+        val p = prefs ?: return
+        p.edit()
             .putString(KEY_APPLE_ID, appleId.trim())
             .putString(KEY_SESSION_TOKEN, sessionToken)
             .putString(KEY_TEAM_NAME, teamName)
@@ -35,9 +49,9 @@ class SecureVaultManager(private val context: Context) {
             .apply()
     }
 
-    fun getAppleId(): String? = prefs.getString(KEY_APPLE_ID, null)
-    fun getSessionToken(): String? = prefs.getString(KEY_SESSION_TOKEN, null)
-    fun getTeamName(): String? = prefs.getString(KEY_TEAM_NAME, "Personal Team (Free)")
+    fun getAppleId(): String? = prefs?.getString(KEY_APPLE_ID, null)
+    fun getSessionToken(): String? = prefs?.getString(KEY_SESSION_TOKEN, null)
+    fun getTeamName(): String? = prefs?.getString(KEY_TEAM_NAME, "Personal Team (Free)")
 
     fun ensureSigningKeyPair(alias: String = SIGNING_KEY_ALIAS): Boolean {
         return try {
@@ -66,7 +80,7 @@ class SecureVaultManager(private val context: Context) {
     }
 
     fun eraseAllCredentialsAndKeys() {
-        prefs.edit().clear().apply()
+        prefs?.edit()?.clear()?.apply()
         try {
             val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             if (keyStore.containsAlias(SIGNING_KEY_ALIAS)) {
@@ -78,6 +92,7 @@ class SecureVaultManager(private val context: Context) {
     }
 
     companion object {
+        private const val PREFS_NAME = "droidsign_secure_vault"
         private const val KEY_APPLE_ID = "apple_id"
         private const val KEY_SESSION_TOKEN = "session_token"
         private const val KEY_TEAM_NAME = "team_name"

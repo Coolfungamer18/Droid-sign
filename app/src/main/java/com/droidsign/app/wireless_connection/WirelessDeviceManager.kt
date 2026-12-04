@@ -24,28 +24,63 @@ class WirelessDeviceManager(context: Context) {
 
     private var discoveryListener: NsdManager.DiscoveryListener? = null
 
-    fun startDiscovery(serviceType: String = "_apple-mobdev2._tcp.") {
-        if (nsdManager == null || discoveryListener != null) return
+    // NsdManager only allows one resolve at a time, so queue them.
+    private val lock = Any()
+    private val pending = ArrayDeque<NsdServiceInfo>()
+    private var resolving = false
 
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(regType: String) {}
+    private fun enqueueResolve(info: NsdServiceInfo) {
+        synchronized(lock) { pending.addLast(info) }
+        resolveNext()
+    }
 
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                nsdManager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
+    private fun resolveNext() {
+        val manager = nsdManager ?: return
+        val next: NsdServiceInfo = synchronized(lock) {
+            if (resolving) return
+            val item = pending.removeFirstOrNull() ?: return
+            resolving = true
+            item
+        }
+        try {
+            manager.resolveService(next, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                    finishResolve()
+                }
 
-                    override fun onServiceResolved(info: NsdServiceInfo) {
-                        val ip = info.host?.hostAddress ?: return
+                override fun onServiceResolved(info: NsdServiceInfo) {
+                    val ip = info.host?.hostAddress
+                    if (ip != null) {
                         val entry = DiscoveredWirelessHost(
                             name = info.serviceName ?: "iPhone over Wi-Fi",
                             hostAddress = ip,
                             port = if (info.port > 0) info.port else 62078,
                             source = "mDNS"
                         )
-                        val updated = (_hosts.value.filterNot { it.hostAddress == ip } + entry)
-                        _hosts.value = updated
+                        _hosts.value = _hosts.value.filterNot { it.hostAddress == ip } + entry
                     }
-                })
+                    finishResolve()
+                }
+            })
+        } catch (_: Exception) {
+            finishResolve()
+        }
+    }
+
+    private fun finishResolve() {
+        synchronized(lock) { resolving = false }
+        resolveNext()
+    }
+
+    fun startDiscovery(serviceType: String = "_apple-mobdev2._tcp.") {
+        val manager = nsdManager ?: return
+        if (discoveryListener != null) return
+
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(regType: String) {}
+
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                enqueueResolve(serviceInfo)
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
@@ -54,12 +89,20 @@ class WirelessDeviceManager(context: Context) {
             }
 
             override fun onDiscoveryStopped(serviceType: String) {}
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
+
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                discoveryListener = null
+            }
+
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
         }
 
         discoveryListener = listener
-        nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+        try {
+            manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+        } catch (_: Exception) {
+            discoveryListener = null
+        }
     }
 
     fun addManualHost(ipAddress: String, port: Int = 62078): Boolean {
@@ -71,7 +114,7 @@ class WirelessDeviceManager(context: Context) {
             port = port,
             source = "Manual IP"
         )
-        _hosts.value = (_hosts.value.filterNot { it.hostAddress == trimmed } + entry)
+        _hosts.value = _hosts.value.filterNot { it.hostAddress == trimmed } + entry
         return true
     }
 

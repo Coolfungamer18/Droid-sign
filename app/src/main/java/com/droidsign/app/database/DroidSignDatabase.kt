@@ -63,6 +63,9 @@ interface DroidSignDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertIpa(item: IpaRecord)
 
+    @Query("DELETE FROM ipa_items WHERE id = :id")
+    suspend fun deleteIpa(id: String)
+
     @Query("SELECT * FROM installed_apps ORDER BY expiresAtMs ASC")
     fun observeInstalledApps(): Flow<List<InstalledAppRecord>>
 
