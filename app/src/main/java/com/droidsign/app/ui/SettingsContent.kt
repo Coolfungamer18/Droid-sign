@@ -6,7 +6,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
@@ -27,6 +35,8 @@ fun LazyListScope.settingsContent(
     versionCode: Long,
     importedBytes: Long,
     stagedBytes: Long,
+    certServerUrl: String,
+    onSaveCertServer: (String) -> Unit,
     onOpenGithub: () -> Unit,
     onClearStaged: () -> Unit,
     onEraseCredentials: () -> Unit
@@ -84,7 +94,11 @@ fun LazyListScope.settingsContent(
             GuideItem(
                 "3. Apple account",
                 "Open Certs and enter your Apple ID and password. Apple then sends a 6-digit code to your " +
-                    "trusted device, which you type in step 2. This sign-in is not built yet. " +
+                    "trusted device, which you type in step 2. This uses Apple's real sign-in protocol, " +
+                    "reverse-engineered rather than officially supported, so it can break if Apple changes " +
+                    "something; try a spare Apple ID first if you have one. The account needs a trusted " +
+                    "iPhone or iPad (SMS-only accounts are not supported yet), and repeated wrong " +
+                    "passwords can temporarily lock it. " +
                     "A free Apple ID limits apps to 7 days; a paid developer account lasts a year."
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -105,10 +119,40 @@ fun LazyListScope.settingsContent(
             StatusRow("Save IPA copy to device", "Working", StatusGreen)
             StatusRow("USB iPhone detection", "Working", StatusGreen)
             StatusRow("Wi-Fi discovery", "Experimental", StatusAmber)
-            StatusRow("Apple ID sign-in", "Planned", TextSecondary)
+            StatusRow("Apple ID sign-in", "Experimental", StatusAmber)
+            StatusRow("Public certificates", "Beta", StatusAmber)
             StatusRow("Code signing", "Planned", TextSecondary)
             StatusRow("Install to iPhone", "Planned", TextSecondary)
             StatusRow("Auto-refresh before expiry", "Planned", TextSecondary)
+        }
+    }
+
+    // ---- Certificate server ----
+    item {
+        var certServer by remember { mutableStateOf(certServerUrl) }
+        DroidCard {
+            SectionTitle("Certificate server")
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "The address of your DroidSign certificate server (see the backend folder), for example " +
+                    "https://certs.example.com. The Certs tab uses it to list and download shared certificates. " +
+                    "Leave empty if you do not use one. Plain http:// only works for localhost.",
+                color = TextSecondary,
+                style = MaterialTheme.typography.bodySmall
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = certServer,
+                onValueChange = { certServer = it },
+                label = { Text("Server address") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { onSaveCertServer(certServer) }) {
+                Text("Save")
+            }
         }
     }
 
@@ -132,8 +176,12 @@ fun LazyListScope.settingsContent(
             SectionTitle("Privacy and security")
             Spacer(Modifier.height(4.dp))
             Text(
-                "Your password is never stored. Session data is kept in Android Keystore-backed " +
-                    "encrypted storage. In this version the app makes no internet requests.",
+                "Your password is never stored or sent to Apple in the clear: sign-in uses SRP, a " +
+                    "protocol that proves you know the password without transmitting it. Session data " +
+                    "is kept in Android Keystore-backed encrypted storage. Signing in makes network " +
+                    "requests to Apple's servers and to a community anisette server you choose on the " +
+                    "Certs tab. The Certs tab also contacts the certificate server you set in Settings, if any. " +
+                    "No other screen makes network requests.",
                 color = TextSecondary,
                 style = MaterialTheme.typography.bodySmall
             )

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -53,6 +54,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,7 +71,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.droidsign.app.app_refresh.AppRefreshWorker
 import com.droidsign.app.authentication.AppleAuthManager
+import com.droidsign.app.authentication.AnisetteProvider
 import com.droidsign.app.authentication.AuthResult
+import com.droidsign.app.authentication.GsaClient
+import com.droidsign.app.certificates.CertServerClient
+import com.droidsign.app.certificates.ImportedCertStore
+import com.droidsign.app.certificates.PublicCert
+import com.droidsign.app.settings.AppSettings
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 import com.droidsign.app.certificates.CertificateManager
 import com.droidsign.app.database.DroidSignDao
 import com.droidsign.app.database.DroidSignDatabase
@@ -81,6 +91,7 @@ import com.droidsign.app.ipa_signer.IpaSignerEngine
 import com.droidsign.app.security.SecureVaultManager
 import com.droidsign.app.ui.DroidCard
 import com.droidsign.app.ui.DroidSignTheme
+import com.droidsign.app.ui.DroidSplash
 import com.droidsign.app.ui.ElectricBlue
 import com.droidsign.app.ui.NavyBackground
 import com.droidsign.app.ui.NavySurface
@@ -124,7 +135,15 @@ class MainActivity : ComponentActivity() {
 
         val db = DroidSignDatabase.getInstance(this)
         val vault = SecureVaultManager(this)
-        val authManager = AppleAuthManager(vault)
+        val http = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+        val settings = AppSettings(this)
+        val anisette = AnisetteProvider(http) { vault.getAnisetteServer() }
+        val authManager = AppleAuthManager(vault, GsaClient(http, anisette))
+        val certClient = CertServerClient(http)
+        val importedStore = ImportedCertStore(filesDir)
         val certManager = CertificateManager(vault)
         val ipaInspector = IpaInspector(this)
         val signerEngine = IpaSignerEngine(this)
@@ -134,16 +153,25 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             DroidSignTheme {
-                DroidSignApp(
-                    dao = db.dao(),
-                    vault = vault,
-                    authManager = authManager,
-                    certManager = certManager,
-                    ipaInspector = ipaInspector,
-                    usbManager = usbManager,
-                    wirelessManager = wirelessManager,
-                    installManager = installManager
-                )
+                var showSplash by rememberSaveable { mutableStateOf(true) }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    DroidSignApp(
+                        dao = db.dao(),
+                        vault = vault,
+                        authManager = authManager,
+                        certManager = certManager,
+                        ipaInspector = ipaInspector,
+                        usbManager = usbManager,
+                        wirelessManager = wirelessManager,
+                        installManager = installManager,
+                        settings = settings,
+                        certClient = certClient,
+                        importedStore = importedStore
+                    )
+                    if (showSplash) {
+                        DroidSplash(onFinished = { showSplash = false })
+                    }
+                }
             }
         }
     }
@@ -191,7 +219,10 @@ private fun DroidSignApp(
     ipaInspector: IpaInspector,
     usbManager: UsbDeviceManager,
     wirelessManager: WirelessDeviceManager,
-    installManager: InstallationManager
+    installManager: InstallationManager,
+    settings: AppSettings,
+    certClient: CertServerClient,
+    importedStore: ImportedCertStore
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -218,6 +249,11 @@ private fun DroidSignApp(
     }
 
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var certServerUrl by remember { mutableStateOf(settings.certServerUrl) }
+    var publicCerts by remember { mutableStateOf<List<PublicCert>>(emptyList()) }
+    var importedCerts by remember { mutableStateOf(importedStore.list()) }
+    var certsLoading by remember { mutableStateOf(false) }
+    var signedIn by remember { mutableStateOf(authManager.isSessionActive()) }
     var manualIp by remember { mutableStateOf("") }
 
     var authStage by remember { mutableStateOf(AuthStage.Credentials) }
@@ -231,6 +267,7 @@ private fun DroidSignApp(
             else "Not signed in."
         )
     }
+    var anisetteServer by remember { mutableStateOf(vault.getAnisetteServer()) }
 
     val ipaPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -405,9 +442,9 @@ private fun DroidSignApp(
                             StepRow(
                                 number = 3,
                                 title = "Sign in with Apple ID",
-                                description = "Not built yet",
-                                chipText = "Planned",
-                                chipColor = TextSecondary,
+                                description = "Apple sends a code to your device",
+                                chipText = if (signedIn) "Done" else "To do",
+                                chipColor = if (signedIn) StatusGreen else StatusAmber,
                                 onClick = { selectedTab = DroidTab.Certificates }
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -633,8 +670,47 @@ private fun DroidSignApp(
                     item {
                         DroidCard {
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Anisette server", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                StatusChip("Experimental", StatusAmber)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Android can't generate Apple's device-provisioning data itself, so sign-in " +
+                                    "uses a community-run server for that one piece. It sees device identifiers, " +
+                                    "never your Apple ID password.",
+                                color = TextSecondary,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = anisetteServer,
+                                onValueChange = {
+                                    anisetteServer = it
+                                    vault.saveAnisetteServer(it.trim())
+                                },
+                                label = { Text("Server URL") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                com.droidsign.app.authentication.AnisetteClient.KNOWN_SERVERS.forEach { server ->
+                                    OutlinedButton(onClick = {
+                                        anisetteServer = server
+                                        vault.saveAnisetteServer(server)
+                                    }) {
+                                        Text(server.removePrefix("https://"), style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        DroidCard {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Apple Account", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                StatusChip("Not built yet", StatusAmber)
+                                StatusChip("Experimental", StatusAmber)
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(authMessage, color = TextSecondary, style = MaterialTheme.typography.bodySmall)
@@ -642,7 +718,7 @@ private fun DroidSignApp(
 
                             if (authStage == AuthStage.Credentials) {
                                 Text(
-                                    "Step 1 of 2: enter your Apple ID. Apple then sends a code to your trusted device.",
+                                    "Step 1 of 2: enter your Apple ID. Apple then shows a code on your trusted iPhone or iPad. Wrong passwords can temporarily lock your Apple ID.",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 Spacer(Modifier.height(8.dp))
@@ -675,6 +751,9 @@ private fun DroidSignApp(
                                             authMessage = describeAuth(res)
                                             if (res is AuthResult.TwoFactorRequired) {
                                                 authStage = AuthStage.Code
+                                            }
+                                            if (res is AuthResult.Authenticated) {
+                                                signedIn = true
                                             }
                                             authBusy = false
                                         }
@@ -709,6 +788,7 @@ private fun DroidSignApp(
                                                 if (res is AuthResult.Authenticated) {
                                                     twoFaInput = ""
                                                     authStage = AuthStage.Credentials
+                                                    signedIn = true
                                                 }
                                                 authBusy = false
                                             }
@@ -719,6 +799,7 @@ private fun DroidSignApp(
                                     }
                                     OutlinedButton(
                                         onClick = {
+                                            authManager.cancelSignIn()
                                             twoFaInput = ""
                                             authStage = AuthStage.Credentials
                                         }
@@ -742,6 +823,124 @@ private fun DroidSignApp(
                                 onClick = { statusMessage = certManager.prepareLocalSigningKey().statusNote }
                             ) {
                                 Text("Generate Key")
+                            }
+                        }
+                    }
+                    item {
+                        DroidCard {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Public certificates", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                StatusChip("Beta", StatusAmber)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            if (certServerUrl.isBlank()) {
+                                Text(
+                                    "No certificate server is set. Add its address in Settings to see shared certificates.",
+                                    color = TextSecondary,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(onClick = { selectedTab = DroidTab.Settings }) {
+                                    Text("Open Settings")
+                                }
+                            } else {
+                                Text(
+                                    "Server: $certServerUrl",
+                                    color = TextSecondary,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    enabled = !certsLoading,
+                                    onClick = {
+                                        scope.launch {
+                                            certsLoading = true
+                                            certClient.list(certServerUrl)
+                                                .onSuccess { publicCerts = it }
+                                                .onFailure { statusMessage = "Could not load certificates: ${it.message}" }
+                                            certsLoading = false
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue)
+                                ) {
+                                    Text(if (certsLoading) "Loading..." else "Refresh list")
+                                }
+                            }
+                        }
+                    }
+                    if (certServerUrl.isNotBlank()) {
+                        items(publicCerts, key = { it.id }) { cert: PublicCert ->
+                            val already = importedCerts.any { it.id == cert.id }
+                            DroidCard {
+                                Text(cert.name, fontWeight = FontWeight.Bold)
+                                Text(
+                                    cert.team.ifBlank { "No team listed" },
+                                    color = TextSecondary,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusChip(cert.type, ElectricBlue)
+                                    StatusChip(
+                                        if (cert.expiresAt == null) "No expiry" else "Expires ${cert.expiresAt}",
+                                        TextSecondary
+                                    )
+                                    if (cert.hasProfile) StatusChip("Profile", StatusGreen)
+                                }
+                                if (cert.notes.isNotBlank()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(cert.notes, color = TextSecondary, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    enabled = !already,
+                                    onClick = {
+                                        scope.launch {
+                                            certClient.download(certServerUrl, cert.id, importedStore)
+                                                .onSuccess {
+                                                    importedCerts = importedStore.list()
+                                                    statusMessage = "Imported ${it.name}."
+                                                }
+                                                .onFailure { statusMessage = "Download failed: ${it.message}" }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue)
+                                ) {
+                                    Text(if (already) "Imported" else "Import")
+                                }
+                            }
+                        }
+                    }
+                    if (importedCerts.isNotEmpty()) {
+                        item {
+                            DroidCard {
+                                SectionTitle("On this phone")
+                                Text(
+                                    "Stored privately in the app. They will be used for signing once signing is built.",
+                                    color = TextSecondary,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                importedCerts.forEach { cert ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(cert.name, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                cert.team.ifBlank { cert.type },
+                                                color = TextSecondary,
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                importedStore.delete(cert.id)
+                                                importedCerts = importedStore.list()
+                                            }
+                                        ) {
+                                            Text("Delete")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -779,6 +978,18 @@ private fun DroidSignApp(
                         versionCode = versionCode,
                         importedBytes = importedBytes,
                         stagedBytes = stagedBytes,
+                        certServerUrl = certServerUrl,
+                        onSaveCertServer = { newUrl ->
+                            val c = newUrl.trim()
+                            if (c.isNotEmpty() && !AppSettings.isValidUrl(c)) {
+                                statusMessage = "The certificate server address must start with https://"
+                            } else {
+                                settings.certServerUrl = c
+                                certServerUrl = settings.certServerUrl
+                                publicCerts = emptyList()
+                                statusMessage = "Certificate server saved."
+                            }
+                        },
                         onOpenGithub = {
                             try {
                                 uriHandler.openUri(GITHUB_URL)
@@ -798,6 +1009,7 @@ private fun DroidSignApp(
                         },
                         onEraseCredentials = {
                             authManager.signOut()
+                            signedIn = false
                             appleIdInput = ""
                             twoFaInput = ""
                             authStage = AuthStage.Credentials

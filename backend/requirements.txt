@@ -1,0 +1,4 @@
+# Optional but recommended: lets the server verify .p12 files and auto-fill name/expiry.
+cryptography>=42
+# Production WSGI server (not needed for `python app.py`).
+gunicorn>=22
