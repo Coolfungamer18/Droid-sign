@@ -20,7 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +35,8 @@ fun LazyListScope.settingsContent(
     versionCode: Long,
     importedBytes: Long,
     stagedBytes: Long,
+    tapSoundEnabled: Boolean,
+    onTapSoundChange: (Boolean) -> Unit,
     certServerUrl: String,
     onSaveCertServer: (String) -> Unit,
     onOpenGithub: () -> Unit,
@@ -124,6 +126,26 @@ fun LazyListScope.settingsContent(
             StatusRow("Code signing", "Planned", TextSecondary)
             StatusRow("Install to iPhone", "Planned", TextSecondary)
             StatusRow("Auto-refresh before expiry", "Planned", TextSecondary)
+        }
+    }
+
+    // ---- Sound ----
+    item {
+        DroidCard {
+            SectionTitle("Sound")
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Tap sounds", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "A soft click when you tap tabs and buttons. Follows your phone's silent mode.",
+                        color = TextSecondary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = tapSoundEnabled, onCheckedChange = onTapSoundChange)
+            }
         }
     }
 

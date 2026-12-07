@@ -33,20 +33,14 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -91,7 +85,13 @@ import com.droidsign.app.ipa_signer.IpaSignerEngine
 import com.droidsign.app.security.SecureVaultManager
 import com.droidsign.app.ui.DroidCard
 import com.droidsign.app.ui.DroidSignTheme
+import com.droidsign.app.ui.Button
 import com.droidsign.app.ui.DroidSplash
+import com.droidsign.app.ui.GlassTabBar
+import com.droidsign.app.ui.GlassTabItem
+import com.droidsign.app.ui.OutlinedButton
+import com.droidsign.app.ui.TapSound
+import com.droidsign.app.ui.TextButton
 import com.droidsign.app.ui.ElectricBlue
 import com.droidsign.app.ui.NavyBackground
 import com.droidsign.app.ui.NavySurface
@@ -140,6 +140,8 @@ class MainActivity : ComponentActivity() {
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
         val settings = AppSettings(this)
+        TapSound.enabled = settings.tapSoundEnabled
+        TapSound.init(this)
         val anisette = AnisetteProvider(http) { vault.getAnisetteServer() }
         val authManager = AppleAuthManager(vault, GsaClient(http, anisette))
         val certClient = CertServerClient(http)
@@ -178,6 +180,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         wirelessManager.stopDiscovery()
+        if (isFinishing) TapSound.release()
         super.onDestroy()
     }
 }
@@ -254,6 +257,7 @@ private fun DroidSignApp(
     var importedCerts by remember { mutableStateOf(importedStore.list()) }
     var certsLoading by remember { mutableStateOf(false) }
     var signedIn by remember { mutableStateOf(authManager.isSessionActive()) }
+    var tapSoundOn by remember { mutableStateOf(settings.tapSoundEnabled) }
     var manualIp by remember { mutableStateOf("") }
 
     var authStage by remember { mutableStateOf(AuthStage.Credentials) }
@@ -316,38 +320,24 @@ private fun DroidSignApp(
         }
     }
 
+    val tabItems = remember { DroidTab.entries.map { GlassTabItem(it.label, it.icon) } }
+
     Scaffold(
-        containerColor = NavyBackground,
-        bottomBar = {
-            NavigationBar(containerColor = NavySurface) {
-                DroidTab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = selectedTab == tab,
-                        onClick = { selectedTab = tab },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label, maxLines = 1) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = ElectricBlue,
-                            selectedTextColor = ElectricBlue,
-                            indicatorColor = NavyCard,
-                            unselectedIconColor = TextSecondary,
-                            unselectedTextColor = TextSecondary
-                        )
-                    )
-                }
-            }
-        }
+        containerColor = NavyBackground
     ) { innerPadding ->
         val headerGradient = Brush.verticalGradient(
             listOf(Color(0xFF0D1B33), NavyBackground)
         )
 
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(headerGradient)
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
+                .padding(innerPadding)
+        ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 108.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // ---- Header ----
@@ -978,6 +968,13 @@ private fun DroidSignApp(
                         versionCode = versionCode,
                         importedBytes = importedBytes,
                         stagedBytes = stagedBytes,
+                        tapSoundEnabled = tapSoundOn,
+                        onTapSoundChange = { on ->
+                            tapSoundOn = on
+                            settings.tapSoundEnabled = on
+                            TapSound.enabled = on
+                            if (on) TapSound.play()
+                        },
                         certServerUrl = certServerUrl,
                         onSaveCertServer = { newUrl ->
                             val c = newUrl.trim()
@@ -1019,6 +1016,16 @@ private fun DroidSignApp(
                     )
                 }
             }
+        }
+
+        GlassTabBar(
+            items = tabItems,
+            selectedIndex = selectedTab.ordinal,
+            onSelect = { selectedTab = DroidTab.entries[it] },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        )
         }
     }
 }

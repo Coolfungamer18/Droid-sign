@@ -118,7 +118,14 @@ fun StepRow(
     onClick: (() -> Unit)? = null
 ) {
     val base = Modifier.fillMaxWidth()
-    val rowModifier = if (onClick != null) base.clickable(onClick = onClick) else base
+    val rowModifier = if (onClick != null) {
+        base.clickable(onClick = {
+            TapSound.play()
+            onClick()
+        })
+    } else {
+        base
+    }
     Row(
         modifier = rowModifier.padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -147,7 +154,10 @@ fun GuideItem(title: String, body: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { expanded = !expanded }
+            .clickable {
+                TapSound.play()
+                expanded = !expanded
+            }
             .padding(vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

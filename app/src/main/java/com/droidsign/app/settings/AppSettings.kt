@@ -13,7 +13,14 @@ class AppSettings(context: Context) {
             prefs.edit().putString(KEY_CERT_SERVER, value.trim().trimEnd('/')).apply()
         }
 
+    var tapSoundEnabled: Boolean
+        get() = prefs.getBoolean(KEY_TAP_SOUND, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_TAP_SOUND, value).apply()
+        }
+
     companion object {
+        private const val KEY_TAP_SOUND = "tap_sound"
         private const val KEY_CERT_SERVER = "cert_server_url"
 
         fun isValidUrl(url: String): Boolean {

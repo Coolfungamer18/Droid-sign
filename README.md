@@ -2,7 +2,7 @@
 
 Android app for importing, inspecting and exporting IPA files, with an optional certificate server.
 
-**Status: alpha (v0.4.1).**
+**Status: alpha (v0.4.2).**
 
 Working: IPA import with real Info.plist parsing, Mach-O check via NDK, saving a staged copy,
 USB host detection, mDNS discovery, Keystore vault, in-app guide.
